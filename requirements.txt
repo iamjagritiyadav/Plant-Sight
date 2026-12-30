@@ -1,10 +1,7 @@
-streamlit
+streamlit==1.69.0
 ultralytics==8.3.203
 torch==2.8.0
 torchvision==0.23.0
-numpy
-pillow
-fpdf2
-
-
-
+numpy>=1.24,<3
+Pillow>=10,<13
+PyYAML>=6,<7

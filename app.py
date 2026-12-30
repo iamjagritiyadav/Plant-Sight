@@ -1,343 +1,354 @@
-import os
-import io
-import sys
-import base64
-import traceback
-from datetime import datetime
+"""Plant Sight: field-first crop image screening with the existing YOLOv8 checkpoint."""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
 
 import streamlit as st
-from PIL import Image
-import numpy as np
-import yaml
 
-# ---------------- Config ----------------
-MODEL_PATH = "best.pt"          # place your trained model next to app.py
-TOP_K = 3
-CONF_THRESHOLD = 0.70          # require >= 0.70 confidence to show prediction/remedy
-REJECTED_DIR = "rejected"
-CROP_KEYWORDS = ["cotton", "maize", "wheat", "rice", "sugarcane"]  # used to reject non-crop images
+from plant_core import (
+    ROOT, CROPS, UNSPECIFIED, MIN_SCORE, MIN_MARGIN, assess, export_history,
+    fingerprint, inspect_quality, load_catalog, make_report, read_image,
+)
+from model_engine import ModelEngine
 
-os.makedirs(REJECTED_DIR, exist_ok=True)
+st.set_page_config(
+    page_title="Plant Sight | Crop Health Intelligence",
+    page_icon="🌿",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+LOG = logging.getLogger(__name__)
 
-# ---------------- UI CSS ----------------
-st.set_page_config(page_title="Plant Sight", page_icon="🌿", layout="wide")
-CSS = """<style>
-@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;700;800;900&display=swap');
-:root{ --brand-green:#178f2d; --muted:#9aa4ad; }
-body { background: #071016; color: #E6EEF3; font-family: 'Poppins', sans-serif; }
-.header { display:flex; align-items:center; gap:16px; padding:18px; background: var(--brand-green); border-radius:12px; box-shadow:0 8px 24px rgba(0,0,0,0.5); }
-.logo-box { width:64px; height:64px; border-radius:12px; display:flex; align-items:center; justify-content:center; background:rgba(255,255,255,0.06); }
-.title { font-size:28px; font-weight:900; color:white; margin:0; }
-.subtitle { color:rgba(255,255,255,0.92); margin-top:2px; font-size:13px; }
-.container { margin-top:22px; max-width:1100px; margin-left:auto; margin-right:auto; }
-.card { background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01)); border-radius:12px; padding:20px; box-shadow: 0 8px 30px rgba(2,6,12,0.6); border: 1px solid rgba(255,255,255,0.04); }
-.hero-title { font-size:34px; font-weight:900; margin:0; }
-.hero-desc { color:#cde6d9; margin-top:10px; font-size:15px; }
-.uploader { margin-top:18px; padding:14px; background:#0c1113; border-radius:10px; border:1px solid rgba(255,255,255,0.03); text-align: center; }
-.conf-bar { height:12px; background: rgba(255,255,255,0.06); border-radius:999px; overflow:hidden; margin-top:8px; }
-.conf-fill { height:100%; background: linear-gradient(90deg,#178f2d,#2de36a); transition: width 0.5s ease-in-out; }
-.small { color:#9aa4ad; font-size:13px; }
-.footer { margin-top:30px; color:var(--muted); font-size:12px; text-align:center; }
-.stButton>button { background-color: #178f2d; color: white; font-weight: 600; border-radius: 8px; border: none; }
-@media (max-width: 768px) {
-  .header { flex-direction: column; text-align:center; }
-  .hero-title { font-size:24px; }
-}
-</style>"""
+CSS = """
+<style>
+    .block-container {max-width:1220px;padding-top:2.2rem;padding-bottom:2.5rem;}
+    [data-testid="stSidebar"] {background:#153c2d;}
+    [data-testid="stSidebar"] :is(p,label,h1,h2,h3,h4,strong,small,span) {color:#e8f2e8;}
+    [data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"] {gap:.35rem;}
+    [data-testid="stSidebar"] [data-testid="stRadio"] label {
+      padding:.55rem .55rem;border-radius:10px;
+    }
+    [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) {background:#315e43;}
+    .ps-brand {font-weight:800;font-size:26px;letter-spacing:-1px;color:#f4f9f3;}
+    .ps-brand span {color:#c5e39a!important;}
+    .ps-side-note {font-size:12px;line-height:1.5;color:#c4d4c5!important;}
+    .ps-hero {background:linear-gradient(113deg,#143e30 0%,#20563b 60%,#326545 100%);
+      padding:33px 32px 32px;border-radius:22px;margin:0 0 20px;color:#f5f9f1;
+      min-height:180px;display:flex;align-items:center;justify-content:space-between;gap:20px;}
+    .ps-hero h1 {font-size:clamp(28px,4vw,44px);line-height:1.08;letter-spacing:-1.6px;
+      margin:.4rem 0 .65rem;color:white;padding:0;font-weight:760;max-width:680px;}
+    .ps-hero p {font-size:15px;line-height:1.45;margin:0;color:#cce5d5;max-width:630px;}
+    .ps-eyebrow {letter-spacing:1.8px;font-size:10px;font-weight:750;color:#c4e99c;}
+    .ps-mark {font-size:44px;border-radius:26px;display:grid;place-items:center;
+      width:98px;height:98px;background:#ffffff10;border:1px solid #ffffff20;flex-shrink:0;}
+    .ps-crop-chips {display:flex;gap:7px;flex-wrap:wrap;margin:14px 0 4px;}
+    .ps-crop-chips span {padding:6px 10px;border-radius:18px;background:#e5eee1;color:#27543d;
+      border:1px solid #d6e4d0;font-size:12px;font-weight:620;}
+    .ps-placeholder {background:#edf3e8;padding:24px;border:1px dashed #cfdfc7;border-radius:15px;
+      margin:12px 0 8px;text-align:center;color:#43624a;min-height:175px;
+      display:flex;flex-direction:column;align-items:center;justify-content:center;}
+    .ps-placeholder b{font-size:16px;color:#234f35;margin:7px 0;}
+    .ps-placeholder small{max-width:280px;line-height:1.5;}
+    .ps-footer{color:#718374;font-size:12px;text-align:center;padding-top:12px;}
+    .ps-result {border-radius:13px;padding:16px 17px;margin:8px 0 13px;
+      background:#e5f0df;border:1px solid #c8dfbf;}
+    .ps-result.review {background:#fff2d8;border-color:#edd7a0;}
+    .ps-result span {color:#33543e;font-size:11px;font-weight:730;letter-spacing:.5px;}
+    .ps-result.review span {color:#82551f;}
+    .ps-result h3 {font-size:22px;letter-spacing:-.5px;color:#214b35;padding:4px 0 0;margin:0;}
+    .ps-result.review h3 {color:#80551d;}
+    [data-testid="stMetric"] {border:1px solid #dce5d7;border-radius:14px;
+      background:#fff;padding:13px 15px;}
+    [data-testid="stMetric"] [data-testid="stMetricValue"] {font-size:1.8rem;color:#214b35;}
+    [data-testid="stVerticalBlockBorderWrapper"] {border-color:#dce5d7!important;}
+    [data-testid="stFileUploaderDropzone"] {border:1px dashed #86aa88;background:#f1f6ed;border-radius:13px;}
+    .stButton button[kind="primary"],.stDownloadButton button[kind="primary"] {font-weight:650;}
+    .stButton button,.stDownloadButton button{border-radius:10px;}
+    [data-testid="stDataFrame"]{border-radius:12px;overflow:hidden;}
+    @media(max-width:720px){.block-container{padding:1rem .9rem 1.5rem;}
+     .ps-hero{padding:23px 21px;min-height:0;}.ps-hero h1{font-size:30px}.ps-mark{display:none;}}
+</style>
+"""
 st.markdown(CSS, unsafe_allow_html=True)
 
-# ---------------- Helpers ----------------
-def find_logo_file():
-    for fname in os.listdir("."):
-        if fname.lower().startswith("logo") and os.path.isfile(fname):
-            return fname
-    return None
+CATALOG = load_catalog()
 
-def image_bytes(pil_img):
-    buf = io.BytesIO()
-    pil_img.save(buf, format="PNG")
-    return buf.getvalue()
 
-def save_rejected_upload(uploaded_bytes: bytes, reason: str = "rejected"):
-    ts = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
-    fname = os.path.join(REJECTED_DIR, f"{reason}_{ts}.png")
-    try:
-        with open(fname, "wb") as f:
-            f.write(uploaded_bytes)
-    except Exception:
-        pass
-    return fname
+@st.cache_resource(show_spinner=False)
+def get_engine():
+    return ModelEngine(ROOT / "best.pt")
 
-def normalize_conf(c):
-    """Return confidence as float in 0..1 space. Accepts 0..1 or 0..100."""
-    try:
-        f = float(c)
-    except Exception:
-        return 0.0
-    if f > 1.0:
-        f = f / 100.0
-    if f < 0: f = 0.0
-    if f > 1.0: f = 1.0
-    return f
 
-def is_crop_name(name: str):
-    if not name: return False
-    n = name.lower()
-    return any(kw in n for kw in CROP_KEYWORDS)
+def navigation():
+    with st.sidebar:
+        st.markdown('<div class="ps-brand">Plant<span>Sight</span></div><div class="ps-side-note">CROP HEALTH INTELLIGENCE</div>', unsafe_allow_html=True)
+        st.divider()
+        page = st.radio("Workspace", ("Crop scan", "Field notebook", "Crop library", "Model insights"), label_visibility="collapsed")
+        st.divider()
+        st.markdown("**YOLOv8s · Classification**")
+        st.caption("44 trained classes · 5 crop groups")
+        if st.session_state.get("engine_ready"):
+            st.markdown('<p class="ps-side-note" style="color:#c5e39a!important;font-weight:650;">● Model loaded on server</p>', unsafe_allow_html=True)
+        elif (ROOT / "best.pt").is_file():
+            st.caption("Existing checkpoint available")
+        st.markdown('<p class="ps-side-note">Session-only field records.<br>Photos are processed on the app server and are not saved by this application.</p>', unsafe_allow_html=True)
+        return page
 
-# ---------------- Model import (do NOT pip install here) ----------------
-YOLO = None
-try:
-    from ultralytics import YOLO as _YOLO
-    YOLO = _YOLO
-except Exception as e:
-    # Provide useful message in-streamlit UI rather than trying to install
-    st.error("ultralytics import failed. Make sure your environment has 'ultralytics' installed (build-time).")
-    st.write("Detailed error:", str(e))
-    st.stop()
 
-def load_model_safe(path):
-    if YOLO is None:
-        raise RuntimeError("ultralytics not available")
-    try:
-        return YOLO(path)
-    except Exception:
-        try:
-            return YOLO(path, device="cpu")
-        except Exception as e:
-            raise
+def hero():
+    st.markdown(
+        """<section class="ps-hero"><div><span class="ps-eyebrow">FIELD SCOUTING</span>
+        <h1>Understand your crop.</h1>
+        <p>Photograph an affected plant part, compare possible crop-health conditions,
+        and build a field record for follow-up.</p></div><div class="ps-mark" aria-hidden="true">🌿</div></section>""",
+        unsafe_allow_html=True,
+    )
 
-def extract_topk_from_result(result, k=TOP_K):
-    """Robustly extract top-k (class_id, confidence) tuples from ultralytics result."""
-    try:
-        probs_obj = getattr(result, "probs", None)
-        if probs_obj is not None:
-            # try numpy array conversion
-            try:
-                arr = np.array(probs_obj).flatten()
-                if arr.size:
-                    idxs = np.argsort(-arr)[:k]
-                    return [(int(i), float(arr[i])) for i in idxs]
-            except Exception:
-                pass
-            # fallback to top1/top1conf
-            try:
-                if hasattr(probs_obj, "top1") and hasattr(probs_obj, "top1conf"):
-                    return [(int(probs_obj.top1), float(probs_obj.top1conf))]
-            except Exception:
-                pass
-    except Exception:
-        pass
-    # fallback to boxes
-    try:
-        boxes = getattr(result, "boxes", None)
-        if boxes and len(boxes) > 0:
-            pairs = []
-            for b in boxes:
+
+def crop_chips():
+    st.markdown(
+        '<div class="ps-crop-chips"><span>🌾 Rice</span><span>🌿 Wheat</span><span>🌽 Maize</span><span>🌱 Cotton</span><span>🍃 Sugarcane</span></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def safe_result_visual(a):
+    # Only fixed strings in styled HTML; actual checkpoint names are rendered
+    # separately via Streamlit plain text.
+    kind = " review" if a.status == "Review needed" else ""
+    labels = {"Review needed": "REVIEW NEEDED", "Possible match": "POSSIBLE MATCH", "Healthy-class match": "HEALTHY-CLASS MATCH"}
+    st.markdown(f'<div class="ps-result{kind}"><span>SCREENING RESULT</span><h3>{labels[a.status]}</h3></div>', unsafe_allow_html=True)
+
+
+def show_result(record):
+    a = record["assessment"]
+    top = a.candidates[0]
+    safe_result_visual(a)
+    st.subheader(top.name)
+    st.caption(f"Checkpoint class {top.class_id} · {top.kind} · Crop in label: {top.crop}")
+    if top.association:
+        st.caption(top.association + " (informational; not part of the training label).")
+    if a.status == "Review needed":
+        st.warning(a.reason)
+    else:
+        st.info(a.reason)
+    metric_a, metric_b = st.columns(2)
+    metric_a.metric("Leading model score", f"{top.score:.1%}")
+    metric_b.metric("Top-two separation", f"{a.margin:.1%}")
+    st.caption("Model scores are not calibrated disease probabilities or severity measures.")
+    st.markdown("**Top 3 candidates**")
+    for cand in a.candidates:
+        st.write(f"{cand.name} · #{cand.class_id} — {cand.score:.1%}")
+        st.progress(min(1.0, max(0.0, cand.score)))
+    guide = next((entry for entry in CATALOG.values() if entry.label == top.source_label), None)
+    if a.status == "Review needed":
+        st.markdown("#### Next steps")
+        st.write("• Capture a clear close-up in even daylight.")
+        st.write("• Photograph several affected plants and note where symptoms occur.")
+        st.write("• Ask your local agricultural extension service to confirm the issue.")
+    else:
+        st.markdown("#### What to check in the field")
+        if top.kind == "Healthy":
+            st.write("Inspect nearby plants and continue regular scouting. A healthy-class match cannot rule out early disease.")
+        elif guide:
+            for sign in guide.signs:
+                st.write("• " + sign)
+            if not guide.signs:
+                st.write("Compare the visible symptoms on several plants.")
+            if guide.monitoring:
+                with st.expander("Monitoring checklist"):
+                    for item in guide.monitoring:
+                        st.write("• " + item)
+        st.markdown("**Practical next step**")
+        st.write("Document the affected area and compare multiple plants. Seek confirmation from an agricultural extension officer before treating or removing plants.")
+    st.caption("Field-guide signs come from the existing project catalog. Do not select or apply chemicals using an image classification alone.")
+    st.download_button("Download field report", record["report"], file_name=f"plantsight_{record['notes']['timestamp'][:10]}.txt", mime="text/plain", width="stretch")
+
+
+def scan_page():
+    hero()
+    a, b, c = st.columns(3)
+    a.metric("Supported model labels", len(CATALOG))
+    b.metric("Crop groups", len(CROPS))
+    c.metric("Scans this session", len(st.session_state.history))
+    crop_chips()
+    with st.expander("Photo tips  ·  फोटो लेने का तरीका"):
+        st.write("Use natural light, focus on the affected leaf, stem, boll or ear, and keep the crop part prominent. Avoid unrelated subjects.")
+        st.write("प्राकृतिक रोशनी में प्रभावित पत्ती, तने या फल का साफ़ फोटो लें। धुंधले फोटो और दूसरी चीज़ों से बचें।")
+    left, right = st.columns([1.06, 0.94], gap="large")
+    with left:
+        with st.container(border=True):
+            st.markdown("### Scan a crop")
+            crop = st.selectbox("Crop (optional, if known)", [UNSPECIFIED, *CROPS], help="Used to flag an explicit crop mismatch, not to change the classifier's scores.")
+            source = st.radio("Photo source", ("Upload photo", "Take photo"), horizontal=True)
+            if source == "Take photo":
+                upload = st.camera_input("Capture affected plant part")
+            else:
+                upload = st.file_uploader("Upload a close-up crop photo", type=["jpg", "jpeg", "png", "webp"], help="Up to 12 MB; no image is saved to disk by Plant Sight.")
+            image, quality, raw, scan_id = None, None, b"", ""
+            if upload is not None:
                 try:
-                    pairs.append((int(b.cls), float(b.conf)))
-                except Exception:
-                    pass
-            pairs = sorted(pairs, key=lambda x: -x[1])[:k]
-            return pairs
-    except Exception:
-        pass
-    return []
+                    raw = upload.getvalue()
+                    image = read_image(raw)
+                    quality = inspect_quality(image)
+                    scan_id = fingerprint(raw, crop)
+                    st.image(image, caption=f"Scan photo · {image.width} × {image.height} px", width="stretch")
+                    if quality.issues:
+                        with st.expander("Photo quality checks", expanded=True):
+                            for issue in quality.issues:
+                                st.warning(issue)
+                    else:
+                        st.caption("Basic photo checks passed; this does not establish that the image contains a supported crop.")
+                except ValueError as exc:
+                    st.error(str(exc))
+            with st.expander("Field notes (optional)"):
+                field = st.text_input("Field or plot name", max_chars=70, placeholder="e.g. Plot 4")
+                notes = st.text_area("Observation", max_chars=300, placeholder="e.g. Spots on lower leaves after rain")
+            agree = st.checkbox("I confirm this is a photo of a crop or crop symptom.")
+            analyze = st.button("Analyze crop", type="primary", disabled=not (image is not None and agree), width="stretch")
+            st.caption("Screening aid only. Unrelated images can still receive high classifier scores.")
+            if analyze and image is not None:
+                if len(st.session_state.history) >= 100:
+                    st.warning("The session record limit is 100 scans. Download or clear your field notebook.")
+                else:
+                    st.session_state.last_scan = None
+                    try:
+                        with st.spinner("Analyzing with the trained YOLOv8 model…"):
+                            engine = get_engine()
+                            st.session_state.engine_ready = True
+                            candidates = engine.predict(image)
+                            result = assess(candidates, quality, crop=crop)
+                        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                        note = {
+                            "timestamp": stamp, "field": field, "crop": crop,
+                            "status": result.status, "candidate": result.candidates[0].name,
+                            "score": round(result.candidates[0].score, 4), "reason": result.reason, "notes": notes
+                        }
+                        report = make_report(result, crop, field, notes, stamp, engine.catalog[result.candidates[0].class_id])
+                        st.session_state.last_scan = {"fingerprint": scan_id, "assessment": result, "report": report, "notes": note}
+                        st.session_state.history.append(note)
+                        st.rerun()
+                    except Exception:
+                        LOG.exception("Plant Sight inference failed")
+                        st.error("The model could not complete this scan. Check the checkpoint and runtime installation or try again.")
+    with right:
+        with st.container(border=True):
+            st.markdown("### Scan result")
+            record = st.session_state.get("last_scan")
+            if record and record["fingerprint"] == scan_id:
+                show_result(record)
+            else:
+                st.markdown('<div class="ps-placeholder"><span style="font-size:36px">◉</span><b>Ready for your crop photo</b><small>Choose a photo and run analysis to see possible matches and field observations.</small></div>', unsafe_allow_html=True)
+                st.markdown("#### What you will receive")
+                st.write("• Ranked model scores with a review-needed state.")
+                st.write("• Photo-quality and crop-consistency checks.")
+                st.write("• Field observation checklist and a downloadable report.")
+                st.caption("No confidence score is a guarantee of a correct diagnosis.")
 
-# ---------------- Load labels/remedies YAML ----------------
-def load_labels_remedies(path="labels_remedies.yaml"):
-    if not os.path.exists(path):
-        return None, None
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f)
-    except Exception:
-        return None, None
-    class_map = {}
-    remedies_full = {}
-    if not isinstance(data, dict):
-        return None, None
-    for k, v in data.items():
+
+def history_page():
+    st.title("Field notebook")
+    st.caption("Review the scans made during this browser session. No uploaded photos are stored in the notebook.")
+    history = st.session_state.history
+    if not history:
+        st.info("No scans yet. Run a crop scan to build your field notebook.")
+        return
+    a, b, c = st.columns(3)
+    a.metric("Total scans", len(history))
+    b.metric("Review needed", sum(x["status"] == "Review needed" for x in history))
+    c.metric("Other screening results", sum(x["status"] != "Review needed" for x in history))
+    left, right = st.columns(2)
+    crop = left.selectbox("Filter crop", ["All crops", UNSPECIFIED, *CROPS])
+    status = right.selectbox("Filter status", ["All statuses", "Review needed", "Possible match", "Healthy-class match"])
+    rows = [x for x in reversed(history) if (crop == "All crops" or x["crop"] == crop) and (status == "All statuses" or x["status"] == status)]
+    if rows:
+        st.dataframe([{
+            "Scanned (UTC)": x["timestamp"], "Field": x["field"] or "—", "Selected crop": x["crop"],
+            "Screening result": x["candidate"], "Status": x["status"], "Model score": f"{x['score']:.1%}", "Notes": x["notes"] or "—"
+        } for x in rows], width="stretch", hide_index=True)
+    else:
+        st.info("No records match these filters.")
+    st.download_button("Export complete notebook (.csv)", export_history(history), "plantsight_field_notebook.csv", "text/csv", type="primary", width="stretch")
+    with st.expander("Clear session records"):
+        if st.checkbox("I understand that exported records will not be affected."):
+            if st.button("Clear notebook"):
+                st.session_state.history = []
+                st.session_state.last_scan = None
+                st.rerun()
+
+
+def library_page():
+    st.title("Crop library")
+    st.caption("Explore the actual 44 training labels. Some labels are not crop-specific, and duplicate naming is retained for model compatibility.")
+    a, b, c = st.columns([1, 1, 1.2])
+    crop = a.selectbox("Crop in label", ["All", *CROPS, UNSPECIFIED])
+    kind = b.selectbox("Class type", ["All", "Disease / symptom", "Pest", "Healthy"])
+    query = c.text_input("Search class", placeholder="e.g. rust").strip().casefold()
+    matches = [x for x in CATALOG.values() if (crop == "All" or x.crop == crop) and (kind == "All" or x.kind == kind)
+               and (not query or query in (x.label + " " + x.name + " " + x.association).casefold())]
+    st.caption(f"{len(matches)} of {len(CATALOG)} trained labels")
+    for entry in matches:
+        with st.expander(f"{entry.name} · class {entry.id}"):
+            st.caption(f"{entry.kind} · Crop in label: {entry.crop}")
+            if entry.association:
+                st.write(entry.association + " (informational).")
+            st.markdown("**Signs to compare**")
+            for sign in entry.signs:
+                st.write("• " + sign)
+            if not entry.signs:
+                st.write("Inspect the crop and seek field confirmation.")
+            if entry.monitoring:
+                st.markdown("**Monitoring observations**")
+                for line in entry.monitoring:
+                    st.write("• " + line)
+    st.caption("The original catalog is indicative, not a substitute for agronomic diagnosis.")
+
+
+def model_page():
+    st.title("Model insights")
+    st.caption("Training provenance and screening methodology")
+    a, b, c = st.columns(3)
+    a.metric("Architecture", "YOLOv8s-cls")
+    b.metric("Classes", 44)
+    c.metric("Input size", "224 px")
+    st.subheader("Historical notebook evaluation")
+    st.dataframe([
+        {"Evaluation": "Validation image check", "Correct / checked": "2,696 / 2,710", "Accuracy": "99.48%"},
+        {"Evaluation": "Test image check", "Correct / checked": "2,774 / 2,789", "Accuracy": "99.46%"},
+        {"Evaluation": "Small random test subset", "Correct / checked": "166 / 168", "Accuracy": "98.81%"},
+    ], hide_index=True, width="stretch")
+    st.caption("Values are recorded in the repository training notebook; they were not recomputed for this release. Image-level splits do not establish field-level, farm-level or out-of-distribution generalization.")
+    st.subheader("Review checks")
+    st.write(f"• Top score at least {MIN_SCORE:.0%}\n\n• Margin from second score at least {MIN_MARGIN:.0%}\n\n• Basic image-quality checks\n\n• Explicit crop-label consistency when a crop was selected")
+    st.warning("These are conservative engineering heuristics, not calibrated validation or an out-of-distribution detector. A confident classification can still be wrong.")
+    st.markdown("**Model and data**")
+    st.write("Existing best.pt checkpoint · original 20k multiclass crop-disease training notebook · 44-label class guide.")
+    st.write("For crop protection decisions, use field monitoring and qualified local extension advice. The application does not calculate chemical dosages or recommend pesticide application.")
+    if st.button("Check checkpoint"):
         try:
-            kid = int(k)
+            with st.spinner("Verifying checkpoint and classes…"):
+                engine = get_engine()
+            st.session_state.engine_ready = True
+            st.success(f"Checkpoint loaded. {len(engine.catalog)} labels matched to the field guide.")
         except Exception:
-            continue
-        class_map[kid] = v.get("name", f"Class {kid}")
-        remedies_full[kid] = v
-    return class_map, remedies_full
+            LOG.exception("Checkpoint verification failed")
+            st.error("Checkpoint verification failed. Check the runtime and model artifact.")
 
-# Fallback built-in mapping & minimal remedy
-BUILTIN_CLASS_MAPPING = {
-  0: "American Bollworm on Cotton",1: "Anthracnose on Cotton",2: "Army worm",3: "Bacterial Blight in cotton",
-  4: "Becterial Blight in Rice",5: "Brownspot",6: "Common_Rust",7: "Cotton Aphid",8: "Flag Smut",
-  9: "Gray_Leaf_Spot",10: "Healthy Maize",11: "Healthy Wheat",12: "Healthy cotton",13: "Leaf Curl",
-  14: "Leaf smut",15: "Mosaic sugarcane",16: "RedRot sugarcane",17: "RedRust sugarcane",18: "Rice Blast",
-  19: "Sugarcane Healthy",20: "Tungro",21: "Wheat Brown leaf Rust",22: "Wheat Brown leaf rust",23: "Wheat Stem fly",
-  24: "Wheat aphid",25: "Wheat black rust",26: "Wheat leaf blight",27: "Wheat mite",28: "Wheat powdery mildew",
-  29: "Wheat scab",30: "Wheat___Yellow_Rust",31: "Wilt",32: "Yellow Rust Sugarcane",33: "bacterial_blight in Cotton",
-  34: "bollrot on Cotton",35: "bollworm on Cotton",36: "cotton mealy bug",37: "cotton whitefly",38: "maize ear rot",
-  39: "maize fall armyworm",40: "maize stem borer",41: "pink bollworm in cotton",42: "red cotton bug",43: "thirps on  cotton"
-}
-BUILTIN_REMEDIES_SHORT = {k: "General guidance — consult local extension for crop-specific chemical/dosage." for k in BUILTIN_CLASS_MAPPING.keys()}
 
-# Load YAML if present
-CLASS_MAPPING, REMEDIES_FULL = load_labels_remedies("labels_remedies.yaml")
-if CLASS_MAPPING is None:
-    CLASS_MAPPING = BUILTIN_CLASS_MAPPING
-if REMEDIES_FULL is None:
-    REMEDIES_FULL = {k: {"name": CLASS_MAPPING.get(k, f"Class {k}"), "summary": BUILTIN_REMEDIES_SHORT.get(k, ""), "details": BUILTIN_REMEDIES_SHORT.get(k, "")} for k in CLASS_MAPPING.keys()}
+if "history" not in st.session_state:
+    st.session_state.history = []
+if "last_scan" not in st.session_state:
+    st.session_state.last_scan = None
 
-# ---------------- Header UI ----------------
-logo_file = find_logo_file()
-if logo_file:
-    with open(logo_file, "rb") as f:
-        logo_b64 = base64.b64encode(f.read()).decode()
-    logo_html = f'<img src="data:image/png;base64,{logo_b64}" style="width:64px;height:64px;border-radius:10px;object-fit:cover;">'
+page = navigation()
+if page == "Crop scan":
+    scan_page()
+elif page == "Field notebook":
+    history_page()
+elif page == "Crop library":
+    library_page()
 else:
-    logo_html = '<div class="logo-box"><span style="font-weight:800;color:#fff">PS</span></div>'
+    model_page()
 
-st.markdown(f"""
-<div class="header">
-    {logo_html}
-    <div>
-        <div class="title">Plant Sight</div>
-        <div class="subtitle">Fast disease ID • Clear remedial steps • Farmer-friendly</div>
-    </div>
-</div>
-""", unsafe_allow_html=True)
-
-# ---------------- Main container ----------------
-st.markdown('<div class="container">', unsafe_allow_html=True)
-
-# Hero / intro
-st.markdown('<div class="card">', unsafe_allow_html=True)
-st.markdown('<div class="hero-title">Plant Sight — Protect your crop, protect your livelihood</div>', unsafe_allow_html=True)
-st.markdown('<div class="hero-desc">Upload a clear close-up of the affected plant part (leaf, stem, boll, ear). The app detects crop pests/diseases and gives actionable guidance. If unsure, it will ask you to retake or crop the photo.</div>', unsafe_allow_html=True)
-st.markdown('</div>', unsafe_allow_html=True)
-
-# Uploader
-st.markdown('<div class="uploader card">', unsafe_allow_html=True)
-uploaded = st.file_uploader("Drag and drop file here", type=["jpg","jpeg","png"])
-st.markdown('</div>', unsafe_allow_html=True)
-
-# Model check
-if not os.path.exists(MODEL_PATH):
-    st.error(f"Model file not found: {MODEL_PATH}. Place your trained model next to app.py and name it {MODEL_PATH}")
-    st.stop()
-
-try:
-    MODEL = load_model_safe(MODEL_PATH)
-except Exception as e:
-    st.error("Failed to load model. Check ultralytics installation and model file. Error: " + str(e))
-    st.write(traceback.format_exc())
-    st.stop()
-
-# ---------------- When uploaded -> predict & show ----------------
-if uploaded:
-    try:
-        uploaded_bytes = uploaded.getvalue()
-    except Exception:
-        uploaded_bytes = None
-
-    try:
-        pil = Image.open(io.BytesIO(uploaded_bytes)).convert("RGB")
-    except Exception:
-        st.error("Unable to read uploaded image. Try another file.")
-        st.stop()
-
-    with st.spinner("Analyzing image..."):
-        try:
-            results = MODEL.predict(pil, save=False, verbose=False)
-            r = results[0]
-            preds_raw = extract_topk_from_result(r, k=TOP_K)   # list of (id, conf)
-        except Exception as e:
-            st.error("Prediction error: " + str(e))
-            st.write(traceback.format_exc())
-            st.stop()
-
-    # Build display_preds: (name, conf_normalized, id)
-    display_preds = []
-    for cid, conf in preds_raw:
-        nconf = normalize_conf(conf)
-        name = CLASS_MAPPING.get(int(cid), f"Class {cid}")
-        display_preds.append((name, nconf, int(cid)))
-
-    # fallback: try r.probs top1 if nothing found
-    if not display_preds:
-        try:
-            if hasattr(r, "probs") and hasattr(r.probs, "top1") and hasattr(r.probs, "top1conf"):
-                tid = int(r.probs.top1)
-                rc = float(r.probs.top1conf)
-                rc = normalize_conf(rc)
-                display_preds = [(CLASS_MAPPING.get(tid, f"Class {tid}"), rc, tid)]
-        except Exception:
-            pass
-
-    # Layout: image left, prediction right
-    col1, col2 = st.columns([1.4, 1])
-    with col1:
-        st.markdown('<div class="card">', unsafe_allow_html=True)
-        st.image(pil, use_container_width=True)
-        st.markdown('</div>', unsafe_allow_html=True)
-
-    with col2:
-        st.markdown('<div class="card">', unsafe_allow_html=True)
-        top_name, top_conf, top_id = ("Unknown", 0.0, None)
-        if display_preds:
-            top_name, top_conf, top_id = display_preds[0]
-
-        # Crop-only guard
-        name_crop_flag = is_crop_name(top_name)
-        valid_class = (top_id in CLASS_MAPPING)
-        confident = (top_conf >= CONF_THRESHOLD)
-
-        if confident and valid_class and name_crop_flag:
-            # accepted prediction
-            st.markdown(f"#### 🔎 **Prediction:** {top_name}")
-            st.markdown(f"**Confidence:** {int(top_conf * 100)}%")
-            st.markdown(f'<div class="conf-bar"><div class="conf-fill" style="width:{int(top_conf*100)}%"></div></div>', unsafe_allow_html=True)
-            st.markdown('---')
-
-            entry = REMEDIES_FULL.get(top_id, None)
-            if entry:
-                summary = entry.get("summary", "")
-                details = entry.get("details", "")
-                st.markdown("#### 🌱 **Recommended Action**")
-                st.write(summary)
-                with st.expander("Read detailed guidance"):
-                    st.markdown(details.replace("\n", "  \n"))
-            else:
-                st.markdown("#### 🌱 **Recommended Action**")
-                st.write(BUILTIN_REMEDIES_SHORT.get(top_id, "General guidance — consult local extension."))
-
-            st.caption("Remedies are guidance only — consult local extension for chemicals & dosages.")
-            # Downloadable summary
-            rep = f"Plant Sight result\nTop prediction: {top_name} ({top_conf:.2f})\nRemedy: {(entry.get('summary') if entry else BUILTIN_REMEDIES_SHORT.get(top_id,''))}\n"
-            st.download_button("📥 Download summary (.txt)", rep, file_name="plantsight_result.txt", use_container_width=True)
-        else:
-            # reject - not confident or not crop-like
-            reason = "not_crop_or_low_conf"
-            saved = None
-            if uploaded_bytes:
-                saved = save_rejected_upload(uploaded_bytes, reason=reason)
-            st.markdown("#### ⚠️ **No valid crop prediction**")
-            if not confident:
-                st.error("Model confidence is low. Try a clearer close-up, better lighting, or crop the diseased area.")
-            elif not name_crop_flag:
-                st.error("This image does not look like a crop part. Please upload a leaf, stem, boll, or ear photo.")
-            else:
-                st.error("No valid prediction — try another image.")
-            st.markdown('<div class="small">Tips: crop the disease patch, avoid humans/animals/food/objects, use natural light and fill the frame with the affected area.</div>', unsafe_allow_html=True)
-            if saved:
-                st.markdown(f'<div class="small">Image saved for review: <code>{saved}</code></div>', unsafe_allow_html=True)
-
-        st.markdown('</div>', unsafe_allow_html=True)
-
-    # Always allow image download
-    st.download_button("🖼️ Download image", image_bytes(pil), file_name="input.png", use_container_width=True)
-
-# End container/footer
-st.markdown('</div>', unsafe_allow_html=True)
-st.markdown('<div class="footer">Plant Sight • Fast disease ID • Guidance only — consult local extension for chemicals & dosages</div>', unsafe_allow_html=True)
-
-
+st.markdown('<div class="ps-footer">Plant Sight · Developed by Jagriti Yadav · Field screening, not confirmed diagnosis</div>', unsafe_allow_html=True)

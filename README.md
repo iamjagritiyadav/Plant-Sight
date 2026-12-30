@@ -1,56 +1,98 @@
-# 🌿 Plant Sight
+<div align="center">
 
-**Protect your crop, protect your livelihood**
+# Plant Sight
 
-🌐 **Live Demo:** [plant-sight.streamlit.app](https://plant-sight.streamlit.app)
+**AI-Powered Crop Health Intelligence & Field Scouting**
 
----
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
+![YOLOv8](https://img.shields.io/badge/YOLOv8-Classification-198754?style=flat-square)
+![PyTorch](https://img.shields.io/badge/PyTorch-2.8-EE4C2C?style=flat-square&logo=pytorch&logoColor=white)
+![Streamlit](https://img.shields.io/badge/Streamlit-Web%20App-FF4B4B?style=flat-square&logo=streamlit&logoColor=white)
 
-## 📖 About
-Every year, millions of farmers lose significant yield due to crop pests and diseases.  
-**Plant Sight** is an AI-powered web application that helps farmers, agronomists, and extension workers:
+**[Live Application](https://plant-sight.streamlit.app/)**
 
-- Quickly **identify crop diseases** from uploaded images  
-- Receive **concise remedies** (cultural, biological, and chemical guidance)  
-- Make **faster, informed field decisions**  
-
-Built with **Streamlit** and **YOLOv8**, Plant Sight is designed to be **farmer-first**: simple, fast, and practical.
+</div>
 
 ---
 
-## 🌱 Supported Crops
-Plant Sight is trained to work on **five major crops** and their key diseases:
+## 1. Overview
 
-- 🧵 **Cotton** — bollworm, aphid, bacterial blight, mealy bug, whitefly, etc.  
-- 🌾 **Rice** — blast, bacterial blight, tungro, etc.  
-- 🌿 **Wheat** — rusts, scab, leaf blight, aphids, etc.  
-- 🌽 **Maize** — stem borer, fall armyworm, ear rot, etc.  
-- 🍬 **Sugarcane** — red rot, mosaic, yellow rust, etc.  
+Plant Sight is an AI-powered crop-health screening application designed for farmers, agronomists and agricultural extension workers. It uses a trained **YOLOv8s image classifier** to identify possible crop diseases, pest-related conditions and healthy classes from field photographs.
 
-⚠️ If you upload unrelated images (humans, animals, food, random objects),  
-the app will reject them with a warning:  
-*“This app is only designed for crop disease detection.”*
+The application supports **44 trained classes across five major crop groups**: cotton, rice, wheat, maize and sugarcane. Some original labels are not crop-specific.
+
+## 2. Core Features
+
+| Feature | Functionality |
+|---|---|
+| Crop Health Scan | Upload an image or capture a photo directly using the camera |
+| AI Classification | Ranked top-three model predictions with confidence scores |
+| Screening Checks | Photo quality, confidence, top-two margin and crop consistency |
+| Field Guidance | Symptom comparisons, monitoring observations and next steps |
+| Field Notebook | Session-based scan history, crop filters and CSV export |
+| Crop Library | Searchable reference for all 44 original model labels |
+| Model Insights | Training provenance, historical evaluation and checkpoint verification |
+
+## 3. System Architecture
+
+```mermaid
+flowchart LR
+    A[Upload or capture photo] --> B[Image validation]
+    B --> C[YOLOv8s classifier]
+    C --> D[Top 3 model scores]
+    D --> E[Review checks]
+    E --> F[Field screening report]
+    F --> G[Session notebook]
+    G --> H[CSV export]
+```
+
+## 4. Model Performance
+
+| Parameter | Details |
+|---|---|
+| Model | YOLOv8s-cls |
+| Input resolution | 224 × 224 |
+| Output classes | 44 |
+| Training epochs | 100 |
+| Checkpoint | `best.pt` (original trained weights) |
+
+**Historical notebook evaluation**
+
+| Evaluation | Images evaluated | Accuracy |
+|---|---:|---:|
+| Validation image check | 2,710 | 99.48% |
+| Test image check | 2,789 | 99.46% |
+| Random test subset | 168 | 98.81% |
+
+These results were recorded in `20k-multiclass.ipynb` and have not been recomputed for this release. Image-level evaluation does not establish performance on unseen farms or unrelated images.
+
+## 5. Technology Stack
+
+- **Machine Learning:** YOLOv8, Ultralytics, PyTorch
+- **Image Processing:** Pillow, NumPy
+- **Application:** Python, Streamlit
+- **Field Reference:** YAML class catalog
+- **Deployment:** Streamlit Community Cloud
+
+## 6. Local Setup
+
+```bash
+git clone https://github.com/iamjagritiyadav/Plant-Sight.git
+cd Plant-Sight
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Run the software and original-checkpoint smoke tests:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+## 7. Responsible Use
+
+Plant Sight provides preliminary image-based screening, not a confirmed diagnosis or severity estimate. Model scores and review thresholds are not calibrated disease probabilities and cannot reliably reject unrelated photos. Confirm findings with a qualified agricultural extension worker before treatment. Uploaded photos are not saved to disk by the app; field records remain in the current session unless exported.
 
 ---
 
-## ✨ Features
-- 🔎 **AI-powered detection** → Instant predictions from plant images  
-- 🧾 **Actionable remedies** → Cultural, biological & chemical steps provided  
-- 📊 **Confidence scores** → Transparent prediction results  
-- 📱 **Mobile & desktop friendly** → Responsive modern UI  
-- 🌱 **Farmer-first design** → Simple, clean, and practical  
-
----
-
-## 🚀 Usage
-
-### 🌐 Online (Recommended)
-1. Visit the live app: [plant-sight.streamlit.app](https://plant-sight.streamlit.app)  
-2. Upload a **clear close-up photo** of a plant part (leaf, stem, boll, or ear).  
-3. Get **instant prediction + remedy guidance**.  
-4. Optionally, download the results for offline reference.  
-
-### 💻 Local Installation
-Run Plant Sight on your own system:
-
--JAGRITI YADAV
+**Developed by Jagriti Yadav**

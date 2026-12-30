@@ -402,7 +402,7 @@
       - Timely action saves yield.
 
 22:
-  name: "Wheat Brown leaf rust (duplicate)"
+  name: "Wheat Brown leaf rust"
   summary: "Same as Wheat Brown leaf Rust — use resistant varieties and fungicide timing."
   details: |
     # duplicate entry: same guidance as id 21
